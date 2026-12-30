@@ -4,7 +4,7 @@
 
 A blink and a prolonged closure can look identical in a single frame. I trained a convolutional network to classify eye crops, then used the duration and frequency of closures to flag potential drowsiness.
 
-[Model design](CNN_V2.md) · [Training code](train/train_eye_cnn.py) · [Browser demo source](docs/index.html)
+[**Open the live demo**](https://sanaenajimi.github.io/focuslens_app/) · [Model design](CNN_V2.md) · [Training code](train/train_eye_cnn.py) · [Browser demo source](docs/index.html)
 
 ## From a frame to an alert
 
