@@ -137,7 +137,10 @@ class FocusLens:
             # Aucun patch exploitable : la géométrie est le seul recours.
             return None, p_closed, quality, "ear"
 
-        if cfg.eye_source == "auto" and cfg.cnn_uncertain_low <= p_closed <= cfg.cnn_uncertain_high:
+        threshold = self.eye_cnn.threshold if self.eye_cnn.threshold is not None else cfg.cnn_fallback_threshold
+        half_width = (cfg.cnn_uncertain_high - cfg.cnn_uncertain_low) / 2
+        low, high = max(0.0, threshold - half_width), min(1.0, threshold + half_width)
+        if cfg.eye_source == "auto" and low <= p_closed <= high:
             # Le réseau hésite. Plutôt que de trancher au hasard sur une frame
             # ambiguë, on laisse l'EAR décider celle-ci. Le réseau reprend la
             # main dès que sa probabilité ressort de la bande.

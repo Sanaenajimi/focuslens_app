@@ -33,7 +33,7 @@ window.addEventListener("hashchange", () => go(location.hash.slice(1) || "accuei
 document.getElementById("home-tiles").innerHTML = [
   ["Temps réel", "Le visage est analysé sans interruption avec une calibration pendant les 5 premières secondes."],
   ["6 points par œil", "L'EAR se calcule sur six repères géométriques sur la paupière."],
-  ["1,2 s", "Durée de fermeture au-delà de laquelle un micro-sommeil est détecté."],
+  ["1,2 s", "Durée seuil d’une fermeture prolongée signalée par le prototype."],
 ].map(([v, s]) => `<div class="tile"><div class="v">${v}</div><div class="s">${s}</div></div>`).join("");
 
 document.getElementById("method-flow").innerHTML = [
@@ -41,14 +41,14 @@ document.getElementById("method-flow").innerHTML = [
   ["EAR et MAR", "Rapport hauteur/largeur de la paupière et de la bouche, calculé image par image."],
   ["Calibration personnelle", "Les 5 premières secondes fixent l'EAR de référence du conducteur."],
   ["Hystérésis", "Deux seuils distincts pour fermer et rouvrir, anti-oscillation."],
-  ["PERCLOS sur 30 s", "Tendance de fond du temps yeux fermés sur fenêtre glissante."],
+  ["PERCLOS sur 30 s", "Proportion de frames valides où les yeux sont fermés sur une fenêtre glissante. Le visage non détecté est inconnu, non fermé."],
   ["Arbitrage de la source", "Arbitrage entre l'EAR et le CNN selon les conditions de détection de la caméra."],
 ].map(([h, p], i) => `<div class="step"><div class="n">Étape ${i+1}</div><h3>${h}</h3><p>${p}</p></div>`).join("");
 
 document.getElementById("method-vs").innerHTML = [
   ["EAR géométrique", "Rapide, sans modèle à charger, lisible. Décroche sur lunettes réfléchissantes, contre-jour, tête de profil.", ""],
-  ["CNN sur l'œil découpé", "Tient là où l'EAR décroche, mais sature à 0 ou 1 : inutilisable seul pour la vitesse de fermeture.", ""],
-  ["Arbitrage automatique", "L'EAR décide, le CNN est consulté sur les cas ambigus. La vélocité reste calculée sur le vrai EAR.", "on"],
+  ["CNN sur l'œil découpé", "Signal probabiliste, calibré et lissé ; complément de la géométrie, sans garantie de robustesse hors des données d’entraînement.", ""],
+  ["Arbitrage automatique", "Le CNN décide en priorité ; l’EAR géométrique tranche près du seuil CNN calibré. Les vitesses ne sont calculées qu’au sein d’une même source.", "on"],
 ].map(([h, p, cls]) => `<div class="vsc ${cls}"><h4>${h}</h4><p>${p}</p></div>`).join("");
 
 // ── Robot HD du hero (accueil) ──
@@ -85,19 +85,19 @@ if (statesEl) {
 // ══════════════════════════ mode picker (EAR / auto / CNN) ══════════════════════════
 
 const MODE_NOTES = {
-  auto: "L'EAR décide par défaut. Le CNN n'est consulté que sur les images où la géométrie est peu fiable.",
+  auto: "Le CNN décide par défaut ; l’EAR géométrique prend le relais dans la bande d’incertitude autour du seuil calibré.",
   ear: "Seule la géométrie décide. Aucun modèle à charger, vitesse de fermeture pleinement exploitable.",
-  cnn: "Seul le réseau décide. Sa sortie sature : la vitesse de fermeture n'est plus exploitable seule.",
+  cnn: "Le réseau décide à partir de sa probabilité calibrée et lissée ; la géométrie reste disponible si le CNN échoue.",
 };
 
 function renderModePicker(containerId, cnnAvailable) {
   const el = document.getElementById(containerId);
-  const modes = cnnAvailable ? ["ear", "auto", "cnn"] : ["ear"];
+  const modes = cnnAvailable ? ["cnn", "auto", "ear"] : ["ear"];
   el.innerHTML = `
     <h3>Détection de l'œil</h3>
     <div class="seg" role="group" style="margin-top:10px">
       ${modes.map((m, i) => `<button data-mode="${m}" aria-pressed="${i === 0}">${
-        { ear: "EAR seul", auto: "Automatique", cnn: "CNN seul" }[m]}</button>`).join("")}
+        { ear: "EAR seul", auto: "Automatique", cnn: "CNN prioritaire" }[m]}</button>`).join("")}
     </div>
     <p class="modenote">${MODE_NOTES[modes[0]]}</p>
     ${!cnnAvailable ? '<p class="modeflag">CNN non chargé — sers cette page via un serveur local avec eye_cnn.onnx et eye_cnn_meta.json à côté du HTML pour activer Auto/CNN.</p>' : ""}
@@ -423,10 +423,15 @@ async function analyzeFrame(videoEl, landmarker, ta, mode, t, dash, scoreHist, a
 
   let openness = null, source = "ear", pClosed = null;
   if ((mode === "cnn" || mode === "auto") && cnnState.available) {
-    pClosed = await cnnProbaClosed(videoEl, pts);
-    if (mode === "cnn") { openness = 1 - pClosed; source = "cnn"; }
+    // A runtime error or malformed model output is not an eye closure.
+    try { pClosed = await cnnProbaClosed(videoEl, pts); }
+    catch (err) { console.warn("CNN indisponible sur cette image : repli géométrique.", err); }
+    if (!Number.isFinite(pClosed)) { pClosed = null; }
+    else if (mode === "cnn") { openness = 1 - pClosed; source = "cnn"; }
     else {
-      const low = 0.35, high = 0.65; // CFG.cnnUncertainLow/High
+      const center = cnnState.meta.threshold ?? CFG.cnnFallbackThreshold;
+      const halfWidth = (CFG.cnnUncertainHigh - CFG.cnnUncertainLow) / 2;
+      const low = Math.max(0, center - halfWidth), high = Math.min(1, center + halfWidth);
       if (pClosed < low || pClosed > high) { openness = 1 - pClosed; source = "cnn"; }
     }
   }

@@ -74,7 +74,7 @@ Dans `src/config.py`, `eye_source` vaut `"cnn"` par défaut. Trois valeurs :
 - `"cnn"` — le réseau décide. Si torch ou le checkpoint manquent, bascule
   automatique sur l'EAR avec un message, sans interrompre la session.
 - `"auto"` — le réseau décide, sauf quand sa probabilité tombe dans la bande
-  d'incertitude : ces frames-là sont tranchées par la géométrie.
+  d'incertitude autour du seuil calibré : ces frames-là sont tranchées par la géométrie.
 - `"ear"` — géométrie seule, aucune dépendance torch.
 
 `FocusLens.source_summary()` rend la part de frames décidées par chaque source
@@ -108,3 +108,7 @@ Tu obtiens dans `bench/` :
 - `summary.json` — les mêmes chiffres, exploitables ailleurs
 
 La même vidéo, les deux sources, une figure. C'est la diapositive.
+
+## Correctifs temporels et protocole strict
+
+Les mesures manquantes sont exclues du dénominateur de PERCLOS ; le taux de couverture est calculé séparément. Une interruption de mesure ne prolonge plus une fermeture observée. Le changement de source réinitialise la vélocité et les compteurs d’hystérésis. L’entraînement échoue si les identifiants de sujets manquent ; la liste des sujets de chaque split est conservée à l’évaluation. Le benchmark refuse une comparaison si le CNN a basculé entièrement en EAR. Les métriques historiques conservées ne remplacent pas une nouvelle validation vidéo indépendante.

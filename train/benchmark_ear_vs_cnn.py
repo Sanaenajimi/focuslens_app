@@ -47,9 +47,11 @@ def run_pass(video: str, source: str, max_seconds: float | None) -> dict:
     cfg.eye_source = source
     fl = FocusLens(cfg)
     if source in ("cnn", "auto") and cfg.eye_source == "ear":
-        print(f"   ⚠  {fl.cnn_status}")
+        raise RuntimeError(f"Comparaison impossible : CNN indisponible ({fl.cnn_status}).")
 
     cap = cv2.VideoCapture(video)
+    if not cap.isOpened():
+        raise ValueError(f"Vidéo illisible : {video}")
     fps = cap.get(cv2.CAP_PROP_FPS)
     if not fps or fps <= 1 or fps > 240:
         fps = cfg.fallback_fps
@@ -70,6 +72,8 @@ def run_pass(video: str, source: str, max_seconds: float | None) -> dict:
         i += 1
     duration = i / fps
     cap.release()
+    if not rows:
+        raise ValueError("Aucune image décodée dans la vidéo.")
     fl.finalize(duration)
 
     return {
@@ -199,6 +203,8 @@ def main():
     print("▸ Passage 2/2 : CNN entraîné")
     cnn_run = run_pass(args.video, "cnn", args.max_seconds)
 
+    if cnn_run["source"] != "cnn" or cnn_run["summary"]["share_cnn"] == 0:
+        raise RuntimeError("CNN non utilisé : comparaison EAR/CNN non valide.")
     duration = min(ear_run["duration"], cnn_run["duration"])
     dt = 1.0 / 10.0
     m_ear = closed_mask(ear_run["rows"], dt, duration)

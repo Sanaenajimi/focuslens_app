@@ -65,7 +65,7 @@ class TemporalAnalyzer:
         self.cfg = cfg
         # Seuil de fermeture sur la probabilité CNN, résolu par l'analyzer
         # depuis le checkpoint (calibré) ou depuis la config.
-        self.cnn_threshold = cnn_threshold or cfg.cnn_fallback_threshold
+        self.cnn_threshold = cnn_threshold if cnn_threshold is not None else cfg.cnn_fallback_threshold
 
         # calibration (toujours sur l'EAR géométrique)
         self._calib_ears: list[float] = []
@@ -87,7 +87,7 @@ class TemporalAnalyzer:
         # historique
         self.events: list[Event] = []
         self._blink_times: deque[float] = deque()
-        self._perclos_buf: deque[tuple[float, bool]] = deque()
+        self._perclos_buf: deque[tuple[float, bool | None]] = deque()
 
         # vélocité
         self._vel_buf: deque[tuple[float, float]] = deque()
@@ -182,7 +182,7 @@ class TemporalAnalyzer:
         l'événement, pas polluée par lui."""
         if closure_start is None or not self._perclos_buf:
             return 0.0
-        prior = [c for tt, c in self._perclos_buf if tt < closure_start]
+        prior = [c for tt, c in self._perclos_buf if tt < closure_start and c is not None]
         if not prior:
             return 0.0
         return sum(prior) / len(prior)
@@ -230,7 +230,14 @@ class TemporalAnalyzer:
         """`ear` est toujours transmis (géométrie). `openness` ne l'est que
         lorsque le CNN pilote : dans ce cas c'est lui qui décide."""
         cfg = self.cfg
-        self._active_signal = "cnn" if openness is not None else "ear"
+        next_signal = "cnn" if openness is not None else "ear"
+        if next_signal != self._active_signal:
+            # Never differentiate values expressed in different units.
+            self._prev_sig = self._prev_t = None
+            self._vel_buf.clear()
+            self._below_count = self._above_count = 0
+        self._active_signal = next_signal
+        measured = face_found and (ear is not None or openness is not None)
 
         # -- calibration en cours : on ne mesure que la baseline EAR --
         if self._calibrating(t):
@@ -259,7 +266,7 @@ class TemporalAnalyzer:
         eyes_closed = False
         sig_s: float | None = None
 
-        if face_found and (ear is not None or openness is not None):
+        if measured:
             # Les deux canaux sont lissés à chaque frame, même celui qui ne
             # décide pas : c'est ce qui permet de mesurer le désaccord.
             ear_s = self.ear_ema.update(ear) if ear is not None else None
@@ -289,7 +296,7 @@ class TemporalAnalyzer:
                     self._below_count = 0
             else:  # closed
                 eyes_closed = True
-                dur = t - (self._closed_since or t)
+                dur = t - (self._closed_since if self._closed_since is not None else t)
                 if dur >= cfg.microsleep_s:
                     microsleep_now = True
                 self._above_count = self._above_count + 1 if sig_s > thr_o else 0
@@ -331,19 +338,31 @@ class TemporalAnalyzer:
                         self.events.append(Event("look_away", self._away_since, t))
                     self._away_since = None
 
+        else:
+            # Unobserved frames cannot extend a blink, closure, yawn or head turn.
+            self._eye_state, self._closed_since = "open", None
+            self._below_count = self._above_count = 0
+            self._prev_sig = self._prev_t = self._closing_velocity = None
+            self._vel_buf.clear()
+            self._mouth_open_since = self._away_since = None
+            self.ear_ema.value = self.open_ema.value = None
+
         # -- fenêtres glissantes --
         while self._blink_times and t - self._blink_times[0] > cfg.rate_window_s:
             self._blink_times.popleft()
-        self._perclos_buf.append((t, eyes_closed or not face_found))
+        # Missing measurements are unknown, not closed or open.
+        self._perclos_buf.append((t, self._eye_state == "closed" if measured else None))
         while self._perclos_buf and t - self._perclos_buf[0][0] > cfg.perclos_window_s:
             self._perclos_buf.popleft()
-        perclos = sum(c for _, c in self._perclos_buf) / max(1, len(self._perclos_buf))
+        valid = [c for _, c in self._perclos_buf if c is not None]
+        perclos = sum(valid) / max(1, len(valid))
+        coverage = len(valid) / max(1, len(self._perclos_buf))
         elapsed_min = min(cfg.rate_window_s, max(t, 1e-6)) / 60.0
         bpm = len(self._blink_times) / elapsed_min
 
         # -- score composite --
         score = 0.0
-        if face_found:
+        if measured:
             score += cfg.w_presence
             if yaw is not None:
                 score += cfg.w_facing * max(0.0, 1 - abs(yaw) / (2 * cfg.yaw_away_deg))
@@ -365,11 +384,12 @@ class TemporalAnalyzer:
         alert_level = self._live_alert_level(t)
 
         return {"phase": "analysis", "score": round(score_s, 1),
-                "eye_state": self._eye_state, "perclos": round(perclos, 3),
+                "eye_state": self._eye_state if measured else "unknown", "perclos": round(perclos, 3),
+                "perclos_coverage": round(coverage, 3),
                 "blinks_per_min": round(bpm, 1), "thr_closed": round(self.thr_closed, 3),
                 "microsleep": microsleep_now, "source": source,
                 "openness": round(self.open_ema.value, 3) if self.open_ema.value is not None else None,
-                "closed_duration": round(t - self._closed_since, 2) if self._closed_since else 0.0,
+                "closed_duration": round(t - self._closed_since, 2) if self._closed_since is not None else 0.0,
                 "alert_level": alert_level, "yawning": self._mouth_open_since is not None}
 
     # ───────────────────────── audit ─────────────────────────

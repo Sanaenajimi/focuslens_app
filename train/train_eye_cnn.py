@@ -11,8 +11,8 @@ OBJECTIF DU SCRIPT
 Ce script entraîne un réseau de neurones convolutif (CNN) capable de
 classifier une image d'œil en deux classes :
 
-    0 → open   = œil ouvert
-    1 → closed = œil fermé
+    ImageFolder trie alphabétiquement : closed=0, open=1.
+    Le mapping est lu dynamiquement pendant l’entraînement.
 
 Le pipeline complet est :
 
@@ -746,13 +746,8 @@ def group_split(
             # On incrémente le compteur.
             unknown += 1
 
-            # Chaque image inconnue devient son propre groupe.
-            #
-            # Pourquoi ?
-            #
-            # Parce qu'on ne veut surtout pas mettre deux images
-            # dont on ignore l'identité dans le même groupe par erreur.
-            s = f"__unknown_{i}"
+            # Les identifiants manquent : on ne peut pas garantir un split par sujet.
+            continue
 
         # Ajout de l'index de l'image au groupe du sujet.
         by_subject[s].append(i)
@@ -762,27 +757,15 @@ def group_split(
     # ---------------------------------------------------------------
 
     if unknown:
-
-        # Pourcentage d'images sans identifiant reconnu.
-        pct = 100 * unknown / max(
-            1,
-            len(samples)
+        raise ValueError(
+            f"{unknown} image(s) sans identifiant de sujet. "
+            "Un split indépendant ne peut pas être garanti. "
+            "Corrige les noms de fichiers ou --subject-regex avant de continuer."
         )
 
-        print(
-            f"⚠ {unknown} images ({pct:.0f}%) sans identifiant "
-            f"de sujet reconnu. Elles sont traitées comme des "
-            f"sujets distincts — la protection contre la fuite "
-            f"de données est partielle. Ajuste --subject-regex."
-        )
+    if len(by_subject) < 3:
+        raise ValueError("Il faut au moins trois sujets distincts pour train/val/test.")
 
-    # ---------------------------------------------------------------
-    # GÉNÉRATEUR ALÉATOIRE
-    # ---------------------------------------------------------------
-
-    # default_rng crée un générateur NumPy.
-    #
-    # Le seed permet de reproduire la même séparation.
     rng = np.random.default_rng(seed)
 
     # Liste des sujets.
@@ -840,6 +823,8 @@ def group_split(
             train_idx += idxs
 
     # Nombre de sujets.
+    if not (train_idx and val_idx and test_idx):
+        raise ValueError("Split par sujet vide. Vérifie la taille des groupes et les fractions.")
     n_sub = len(subjects)
 
     print(
@@ -2246,6 +2231,18 @@ def main():
         )
 
 
+    for split_name, indices in (("train", train_idx), ("validation", val_idx), ("test", test_idx)):
+        labels = {ds_eval_view.samples[i][1] for i in indices}
+        if labels != set(class_to_idx.values()):
+            raise ValueError(f"{split_name} ne contient pas toutes les classes ; change le split par sujet.")
+    # Keep reproducible subject identities for future audited runs (not raw file paths).
+    split_subjects = None
+    if not args.random_split:
+        split_subjects = {
+            name: sorted({subject_of(ds_eval_view.samples[i][0], pattern) for i in indices})
+            for name, indices in (("train", train_idx), ("validation", val_idx), ("test", test_idx))
+        }
+
     # =================================================================
     # CRÉATION DES SUBSETS
     # =================================================================
@@ -2788,7 +2785,9 @@ def main():
         # Nombre d'images dans chaque ensemble.
         "n_train": len(train_idx),
         "n_val": len(val_idx),
-        "n_test": len(test_idx)
+        "n_test": len(test_idx),
+        "seed": args.seed,
+        "split_subjects": split_subjects
     })
 
 

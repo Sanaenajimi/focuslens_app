@@ -23,7 +23,7 @@ const FACE_3D = [
 
 // ── src/config.py : mêmes valeurs par défaut, rien n'est retouché ──
 const CFG = {
-  eyeSource: "auto",              // "auto" | "ear" | "cnn"
+  eyeSource: "cnn",              // "auto" | "ear" | "cnn"
   cnnFallbackThreshold: 0.42,
   cnnEmaAlpha: 0.35,
   cnnUncertainLow: 0.35,
@@ -144,7 +144,7 @@ class TemporalAnalyzer {
 
     this.events = [];
     this._blinkTimes = [];
-    this._perclosBuf = []; // [[t, closedBool], ...]
+    this._perclosBuf = []; // [[t, closedBool|null (unknown)], ...]
 
     this._velBuf = []; // [[t, vel], ...]
     this._prevSig = null;
@@ -205,7 +205,7 @@ class TemporalAnalyzer {
 
   _perclosBefore(closureStart) {
     if (closureStart === null || !this._perclosBuf.length) return 0.0;
-    const prior = this._perclosBuf.filter(([tt]) => tt < closureStart).map(([, c]) => c);
+    const prior = this._perclosBuf.filter(([tt, c]) => tt < closureStart && c !== null).map(([, c]) => c);
     if (!prior.length) return 0.0;
     return prior.reduce((a, b) => a + b, 0) / prior.length;
   }
@@ -242,7 +242,15 @@ class TemporalAnalyzer {
   /** update(t, faceFound, ear, mar, yaw, pitch, openness=null, source="ear") -> état courant */
   update(t, faceFound, ear, mar, yaw, pitch, openness = null, source = "ear") {
     const cfg = this.cfg;
-    this._activeSignal = openness !== null ? "cnn" : "ear";
+    const nextSignal = openness !== null ? "cnn" : "ear";
+    if (nextSignal !== this._activeSignal) {
+      // Do not differentiate or mix values expressed in different units.
+      this._prevSig = this._prevT = null;
+      this._velBuf = [];
+      this._belowCount = this._aboveCount = 0;
+    }
+    this._activeSignal = nextSignal;
+    const measured = faceFound && (ear !== null || openness !== null);
 
     if (this._calibrating(t)) {
       if (ear !== null) this._calibEars.push(ear);
@@ -264,7 +272,7 @@ class TemporalAnalyzer {
     let microsleepNow = false;
     let eyesClosed = false;
 
-    if (faceFound && (ear !== null || openness !== null)) {
+    if (measured) {
       const earS = ear !== null ? this.earEma.update(ear) : null;
       const openS = openness !== null ? this.openEma.update(openness) : null;
 
@@ -326,17 +334,27 @@ class TemporalAnalyzer {
         }
         this._awaySince = null;
       }
+    } else {
+      // Missing data cannot extend an observed closure or other event.
+      this._eyeState = "open"; this._closedSince = null;
+      this._belowCount = this._aboveCount = 0;
+      this._prevSig = this._prevT = this._closingVelocity = null;
+      this._velBuf = [];
+      this._mouthOpenSince = this._awaySince = null;
+      this.earEma.value = this.openEma.value = null;
     }
 
     while (this._blinkTimes.length && t - this._blinkTimes[0] > cfg.rateWindowS) this._blinkTimes.shift();
-    this._perclosBuf.push([t, eyesClosed || !faceFound]);
+    this._perclosBuf.push([t, measured ? this._eyeState === "closed" : null]);
     while (this._perclosBuf.length && t - this._perclosBuf[0][0] > cfg.perclosWindowS) this._perclosBuf.shift();
-    const perclos = this._perclosBuf.reduce((a, [, c]) => a + (c ? 1 : 0), 0) / Math.max(1, this._perclosBuf.length);
+    const valid = this._perclosBuf.filter(([, c]) => c !== null);
+    const perclos = valid.reduce((a, [, c]) => a + (c ? 1 : 0), 0) / Math.max(1, valid.length);
+    const perclosCoverage = valid.length / Math.max(1, this._perclosBuf.length);
     const elapsedMin = Math.min(cfg.rateWindowS, Math.max(t, 1e-6)) / 60.0;
     const bpm = this._blinkTimes.length / elapsedMin;
 
     let score = 0.0;
-    if (faceFound) {
+    if (measured) {
       score += cfg.wPresence;
       if (yaw !== null) score += cfg.wFacing * Math.max(0.0, 1 - Math.abs(yaw) / (2 * cfg.yawAwayDeg));
       if (this._activeSignal === "cnn" && this.openEma.value !== null) {
@@ -361,9 +379,9 @@ class TemporalAnalyzer {
     const alertLevel = this._liveAlertLevel(t);
 
     return {
-      phase: "analysis", score: scoreS, eyeState: this._eyeState, perclos,
+      phase: "analysis", score: scoreS, eyeState: measured ? this._eyeState : "unknown", perclos, perclosCoverage,
       blinksPerMin: bpm, thrClosed: this.thrClosed, microsleep: microsleepNow, source,
-      openness: this.openEma.value, closedDuration: this._closedSince ? t - this._closedSince : 0.0,
+      openness: this.openEma.value, closedDuration: this._closedSince !== null ? t - this._closedSince : 0.0,
       alertLevel, yawning: this._mouthOpenSince !== null,
     };
   }

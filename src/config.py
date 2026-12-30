@@ -42,7 +42,9 @@ class FocusLensConfig:
     # — c'est ce qui rend la vitesse de fermeture mesurable côté CNN.
     cnn_ema_alpha: float = 0.35
 
-    # Bande d'incertitude du CNN, utilisée uniquement en mode "auto".
+    # Largeur de la bande d'incertitude du CNN en mode "auto".
+    # La demi-largeur (high-low)/2 est centrée sur le seuil calibré,
+    # pas sur 0.5. Les valeurs sont conservées pour compatibilité.
     cnn_uncertain_low: float = 0.35
     cnn_uncertain_high: float = 0.65
 
